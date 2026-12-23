@@ -203,7 +203,25 @@ Model-specific peer behaviour worth knowing when extending:
   main card's cuBLAS algorithm (the 5060 Ti's own choice differs for short chunks), so the split is bitwise against one card
   without a flag. Prompts are read between the windows, not beside them. The drafter stays on the main card: a tap on a
   later card's layer comes back with the window's rows (or, in a prompt chunk, to the main card's prompt path) and runs
-  there after the main card's own taps, in their order, so the drafts are those of one card.
+  there after the main card's own taps, in their order, so the drafts are those of one card. With `--drafter-gpu N` (one
+  card, no split) the DFlash 2 drafter instead runs on card N: its weights except the tap projection, its per-session rings,
+  its context commits (`wg::gemm` in 64-row slices on both cards, planned by the main card's SM count), its block passes
+  and selector live there; the target card keeps the tap projection and the head. Cross-card rows and positions cross in
+  pinned host staging ordered by events, with no peer-access assumption, and both sessions' draft paths stay bitwise the
+  main-card run's. The image encoder follows the same placement with `--vision-gpu N`: its streams, cuBLAS handle,
+  picture region, tower and adapter/projection weights (resident in VRAM on card N, releasing their pinned host copy)
+  all live there, while the old main-card streaming path stays for vision on the main card; cuBLAS picks device-specific
+  algorithms, so the encoded rows are equivalent across cards, not bitwise. Batch windows run direct rather than as a
+  captured graph while the drafter is on another card, since their context commit crosses cards.
+- **Mistral 5** peer and `--vision-gpu N`: the in-engine encoder on card N keeps its weights, stream, cuBLAS handle and
+  picture region resident there and runs on a worker, so the main-card decode slots keep running during an encode (the
+  host-staged main-card path borrows tier slots and pins its weights in system memory). Its attention is a fused BF16 flash
+  pass over token-major Q/K/V, its rotary table is built once at stage, and `stage` warms the resident card's cuBLAS/encoder
+  kernels with one 448-pixel picture so the first request does not pay driver/kernel setup. The RAM expert tier's host VMM
+  mapping reaches only the model's own cards (`ExpertTierSpec::gpus`): an offload-only card visible after them is not a
+  mapping consumer — a shared host VMM arena mapped into it competes for that card's WDDM residency for no reader, and
+  hid the real limit behind `out of memory` failures on the main card. `host_vmm_pin_budget` and `min_mapped_vram` scope
+  their per-card queries to the same list.
 - **Inkling** peer: spilled experts live on the peer's VRAM only, with host copies only for the layers the peer
   prefill arena holds; `core::PeerExperts` computes those pairs beside the CPU pool in decode, and a prompt layer's
   rows with a pair on the peer go to a second lane whose partial sums come back.

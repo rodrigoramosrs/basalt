@@ -595,6 +595,39 @@ int run_batch_plan_test() {
         drop.observe(100, 100.0 / 0.28);
         drop.draft(1);
         check(retried && !drop.draft(4), "SpecPolicy: lone slot during a retry closes it cleanly");
+        // RoundArms classes each slot count of 2..15 on its own, so two, three and four slot rounds do not share means
+        check(basalt::program::serve::RoundArms::slot_class(2) != basalt::program::serve::RoundArms::slot_class(4) &&
+                  basalt::program::serve::RoundArms::slot_class(4) != basalt::program::serve::RoundArms::slot_class(8),
+              "SpecPolicy: slot counts 2, 4 and 8 each keep their own round measurements");
+        // A near tie (plain only 3% faster) keeps drafting: plain must clearly beat drafting before the switch takes it off
+        basalt::program::serve::SpecPolicy tie;
+        check(sim(tie, 0.29, 0.30, 4, 640) > 640 * 3 / 4,
+              "SpecPolicy: a near tie keeps drafting instead of flapping off from noise");
+    }
+
+    {   // adaptive_draft_round: adaptive models follow SpecPolicy on decode rounds, fixed models keep drafting every round
+        using basalt::program::serve::SpecPolicy;
+        using basalt::program::serve::adaptive_draft_round;
+        check(adaptive_draft_round(false, true, false, false),
+              "adaptive drafting: an adaptive model's decode round follows SpecPolicy");
+        check(!adaptive_draft_round(false, false, false, false),
+              "adaptive drafting: a fixed model keeps drafting every round");
+        check(!adaptive_draft_round(false, true, true, false),
+              "adaptive drafting: --reproducible keeps the fixed round rule");
+        check(!adaptive_draft_round(false, true, false, true),
+              "adaptive drafting: a prompt-reading round does not switch drafts");
+        check(adaptive_draft_round(true, false, false, true),
+              "adaptive drafting: measured bandits keep their policy on reading rounds");
+        // Eight slots where plain rounds run faster: the adaptive switch turns drafting off and keeps it off.
+        SpecPolicy pol;
+        int drafted = 0;
+        for (int i = 0; i < 640; ++i) {
+            const bool spec =
+                !adaptive_draft_round(false, true, false, false) || pol.draft(8);
+            drafted += spec;
+            pol.observe(100, 100.0 / (spec ? 0.28 : 0.35));
+        }
+        check(drafted < 640 / 4, "adaptive drafting: an adaptive model stops drafting at eight slots where plain rounds win");
     }
 
     {   // DraftCost: MoE unique-expert cost model prunes low-confidence drafts down to 1 row/slot without a floor

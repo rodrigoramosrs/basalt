@@ -59,12 +59,14 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
 ## Prompt and decode
 
-- **Prompt:** a read longer than 320 rows with off-card experts or 32 rows with all experts on the card runs in chunks
+- **Prompt:** a read longer than 1,024 rows with off-card experts or 32 rows with all experts on the card runs in chunks
   of up to 16,384 rows. Up to three chunks share a pass (fewer when the card has no room for the extra chunks' residual
   streams, about 0.56 GiB each, or when a full chunk cannot fit and smaller chunks share it). Each layer stages its experts
   once for the pass while each chunk keeps its own residual streams and positions. If even one chunk cannot fit,
   the engine halves its width and tries to fit the extra streams again at that width.
-  A final tail of up to 320 rows with off-card experts or 32 rows with all experts on the card stays on the decode windows.
+  A final tail of up to 1,024 rows with off-card experts or 32 rows with all experts on the card stays on the decode windows:
+  those rows stream through the tier 16 at a time and, in a batch slot, fold into the decode rounds beside other requests,
+  instead of paying the chunk's fixed copy of every off-card expert (~22 GiB, about a second on a two-card peer tier).
   A last piece above that, of up to 4,096 rows, is not counted among the three chunks: it joins the read's last pass as one more
   chunk, with a stream of its own sized to it (at most about 0.14 GiB), so it does not make a pass, and a sweep of the staging, of its own.
   The MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
@@ -135,11 +137,23 @@ apart. A user turn of text and then one picture is rendered with the picture fir
 
 ## Vision
 
-`--vision dynamic` is the one image mode: the encoder runs in the engine, on the main card, with its weights (3.1 GiB) staged in
-page-locked RAM; a picture borrows up to 0.85 GiB of the card from the expert copies while it is encoded and gives them back
-when the answer starts. `--vision cpu` and a GPU number (the sidecar) are refused; without `--vision` a request with an image
-gets a 400. A picture is read at its own aspect ratio, up to 1,540 pixels a side, one row of the model's width for each 28 x 28
-pixel cell, so a 448 x 336 picture is 192 rows plus 12 line breaks, and a 1,316 x 1,080 one about 1,900.
+`--vision dynamic` is the one image mode: the encoder runs in the engine. On the main card its weights (3.1 GiB) are staged in
+page-locked RAM and a picture borrows up to 0.85 GiB of the card from the expert copies while it is encoded, giving them back
+when the answer starts. With `--vision-gpu N` (another card) the encoder is resident there instead: its weights, stream,
+cuBLAS handle and picture region stay on card N for the life of the server, and an image request encodes on a worker so the
+decode slots on the main card keep running. The tower's attention is one fused BF16 flash pass (fp32 scores and softmax state
+in registers, BF16 probabilities on tensor cores, token-major rows written straight out), its 2D rotary tables are built once
+at load, and the resident card's kernels/cuBLAS are warmed with one 448-pixel picture at load. On an RTX 5080 that makes a
+512 x 512 picture (1,444 patches, 380 prompt rows) ~0.10 s of encode warm and ~0.36 s on the first picture after boot (a cold
+first encode without the warmup cost ~0.8-1.0 s), a 384-pixel one ~0.06 s. On a two-card peer server (5 slots, 4 texts of
+512 tokens in parallel), adding a picture mid-decode keeps 79.3 tok/s average against 72.5 tok/s with the encoder on the main
+card (90.7 vs 84.5 text-only); the encoder also stops claiming host shared-memory budget, so the whole RAM expert tier can
+stay pinned (32.96 GiB vs 31.77 GiB, one layer pageable). The image prompt's picture rows (~380 rows for a 512 x 512
+picture) read through the decode windows beside the other slots: ~0.4 s warm (2.7x faster than a chunk read, which stages
+every off-card expert first) and the slots decoding beside it keep ~84 tok/s against ~79 tok/s with the old threshold.
+`--vision cpu` and a GPU number as the sidecar are refused; without `--vision` a request with an image gets a 400. A
+picture is read at its own aspect ratio, up to 1,540 pixels a side, one row of the model's width for each 28 x 28 pixel cell, so
+a 448 x 336 picture is 192 rows plus 12 line breaks, and a 1,316 x 1,080 one about 1,900.
 
 Checked on a short set of pictures (shapes and colours, printed text, a chart, a CPU graph, a diagram, a 56-pixel square): every
 answer names what the picture shows; two pictures in one turn keep their order; a picture in an earlier turn is answered from two

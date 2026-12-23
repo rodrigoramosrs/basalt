@@ -98,8 +98,12 @@ The dry run covers:
   weights and cells.
 - Gemma 4: one card.
 - Muse Glimmer 1.5: one card, and split over any number of cards at the start's cut (the main card filled first), each card's
-  layers, weights and cells.
-- Mistral 5 Nano: one card, and peer with up to five cards (experts, a block of layers each); split is refused. A decode or batch
+  layers, weights and cells. `--drafter-gpu N` moves the DFlash 2 drafter (weights except the tap projection, rings, commits
+  and drafts) to card N and `--vision-gpu N` moves the in-engine image encoder there; both keep the model on its own cards
+  and are refused with `gpu-mode split`.
+- Mistral 5 Nano: one card, and peer with up to five cards (experts, a block of layers each); split is refused. `--vision-gpu N`
+  moves the in-engine image encoder to card N, resident there (weights, stream, cuBLAS handle and region) and encoded on a worker
+  beside the decode slots; the RAM expert tier's host VMM mapping still reaches only the model's own cards. A decode or batch
   window's pairs for the second cards go from card to card, with no host step, when every second card can reach the main card in
   both directions; otherwise they go through the host. Prompt chunks and the drafter always use the host.
 - Inkling 2: one card (the experts that leave for RAM, as the start picks them); peer, those experts dealt to the second card;

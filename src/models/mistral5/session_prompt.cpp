@@ -113,9 +113,11 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
 bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); }
 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
-// a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
+// a second when most are off it on a two-card tier), while a 16-row window streams rows through the tier and, in a
+// batch slot, folds into the decode rounds beside other requests. A short read is cheaper on windows up to ~1,024 rows
+// (an image block of ~380 rows reads in ~0.4 s instead of ~1.1 s), so with experts off the card from kCopiedFrom.
 int Session::chunk_from() const {
-    constexpr int kCopiedFrom = 320;
+    constexpr int kCopiedFrom = 1024;
     return m_.experts()->off_card() ? kCopiedFrom : 2 * kRows;
 }
 
@@ -190,32 +192,21 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
                                     model::ImageGrid& grid) {
     ImageEncoder& enc = m_.encoder();
     if (!enc.staged()) return {model::Status::NotImplemented, "mistral5: started without --vision"};
-    if (std::string e; !prompt_end(e)) return {model::Status::Error, "mistral5: " + e};
-    const int E = g_.n_embd;
-    std::vector<float> brk((size_t) E), end((size_t) E);
-    std::vector<uint16_t> raw((size_t) E);
-    for (int t = 0; t < 2; ++t) {
-        const int64_t id = t == 0 ? g_.img_break : g_.img_end;
-        if (const uint16_t* h = m_.embedding_host()) {
-            std::copy(h + (size_t) id * E, h + (size_t) (id + 1) * E, raw.begin());
-        } else if (core::device_copy(raw.data(), m_.embedding() + (size_t) id * E, (size_t) E * 2, cudaMemcpyDeviceToHost) !=
-                   cudaSuccess) {
-            return {model::Status::Error, "mistral5: reading the image tokens' embeddings failed"};
-        }
-        float* o = t == 0 ? brk.data() : end.data();
-        for (int i = 0; i < E; ++i) {
-            const uint32_t u = (uint32_t) raw[(size_t) i] << 16;
-            std::memcpy(o + i, &u, 4);
-        }
+    const bool offloaded = enc.offloaded();
+    if (!offloaded) {
+        if (std::string e; !prompt_end(e)) return {model::Status::Error, "mistral5: " + e};
     }
+    const float* brk = m_.image_break();
+    const float* end = m_.image_end();
     // the encoder's buffers: what the card has free above the tier's floor, else slots the tier lends (copies) or
-    // grown ext slots it shrinks (homes) for the encode and restores after it (idea from #3055 by fortun8te)
+    // grown ext slots it shrinks (homes) for the encode and restores after it (idea from #3055 by fortun8te). An
+    // offloaded encoder owns its region on its own card and borrows nothing from this one.
     std::string err;
     core::ExpertTier* tier = m_.tier();
     const uint64_t room = enc.region_bytes();
     size_t free_b = 0, total_b = 0;
-    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
-    const bool borrow = tier && free_b < tier->free_floor() + room;
+    if (!offloaded && core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
+    const bool borrow = !offloaded && tier && free_b < tier->free_floor() + room;
     if (borrow) {
         if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) ||
             cudaStreamSynchronize(stream_) != cudaSuccess)
@@ -240,7 +231,7 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
                                               " MiB, " + std::to_string(free_b >> 20) + " MiB free)"};
         }
     }
-    const bool encoded = enc.encode(data, bytes, brk.data(), end.data(), rows, n_rows, err);
+    const bool encoded = enc.encode(data, bytes, brk, end, rows, n_rows, err);
     if (borrow) {
         std::string rerr;
         if (!prompt_->restore_tier(stream_, rerr)) return {model::Status::Error, "mistral5: " + rerr};
