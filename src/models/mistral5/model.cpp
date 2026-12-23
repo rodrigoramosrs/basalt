@@ -596,7 +596,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     core::ExpertTierSpec s;
     s.area = "basalt mistral5";
     s.name = "mistral5";
-    s.lead_quantizer = true;   // the decode experts' activations: bk::native_quantize_q8_1 (session_forward.cpp)
+    // Peer experts keep the IEEE q8_1 rounding (lead_quantizer=false): matching the main card's fast-math rounding
+    // (upstream 389e346ae) changed the expert rows and caused degenerate enumeration loops on long repetitive contexts.
+    s.lead_quantizer = false;
     s.n_layers = layers;
     s.n_expert = g.n_expert;
     s.top_k = g.n_used;
