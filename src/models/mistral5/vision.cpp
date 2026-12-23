@@ -396,7 +396,7 @@ bool ImageEncoder::stage(const Pack& pack, int fd, std::string& err, int device,
 }
 
 bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, std::vector<float>& rows,
-                          int& n_rows, std::string& err) {
+                          int& n_rows, int& w, int& h, std::string& err) {
     if (!impl_) {
         err = "no image encoder";
         return false;
@@ -418,6 +418,8 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     std::vector<float> cells;
     if (!run(planar, p, cells, err)) return false;
     const int E = impl_->E;
+    w = p.w();
+    h = p.h();
     n_rows = p.block_rows();
     rows.resize((size_t) n_rows * E);
     float* o = rows.data();
