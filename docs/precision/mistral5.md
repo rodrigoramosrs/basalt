@@ -39,18 +39,17 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   synthetic rows the copy put one 9.3 further below the best than it is, its own error and the best row's together. Five seeded requests of 600
   tokens gave the whole head's tokens.
 - **Prompt:** the MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32
-  values); the experts run grouped by expert on the int8 tensor cores against their MXFP4 bytes in place. A read of 32 rows or
-  fewer runs as decode windows; with experts off the card, reads of up to 1,024 rows do too on a peer placement (experts on a
-  second card) while the expert tier is not frozen and the cards hold at least 75% of all experts with the peers homing at
-  least 25% of a layer's experts (it fetches and promotes the experts the window path amortizes), while one card, tensor mode,
-  `--diag-tier-frozen` and low-residency or few-home peer placements keep the existing 320-row cutoff and the existing row path
-  (reads of 321 to 1,024 rows run as prompt chunks there). A prompt chunk's DeltaProduct
-  scan sums a row's dot products of the state in a different order from a window's scan (all of a row's dots together, the
-  steps' coupling from the rows' inner products), so a prompt's states and a window's differ in the last FP32 bits; both are
-  within 1e-6 of an FP64 reference.
+  values); the experts run grouped by expert on the int8 tensor cores against their MXFP4 bytes in place. In a routed
+  read ([the model page](../models/mistral5.md#prompt-and-decode)) the experts the CPU computes read q8_1 activations from the
+  FP32 latent rows as in decode, so their pairs round as decoded rows do. Which reads are routed ones depends on measured
+  times, as the split of the experts does. Short reads run as decode windows, how short depends on the placement
+  ([the model page](../models/mistral5.md#prompt-and-decode)). A prompt chunk's DeltaProduct scan sums a row's dot products of
+  the state in a different order from a window's scan (all of a row's dots together, the steps' coupling from the rows' inner
+  products), so a prompt's states and a window's differ in the last FP32 bits; both are within 1e-6 of an FP64 reference.
 - **Indexer:** the scores that choose each row's best 2,048 keys use the FP8 indexer keys the release specifies; the attention
-  itself reads the FP8 key and value rows. Above 524,288 visible keys, eligible prompt panels estimate a
-  cutoff from a sample, score every key and keep a prefix of the score order, breaking ties by position.
+  itself reads the FP8 key and value rows. Above 262,144 visible keys, eligible groups of 128 prompt
+  queries estimate a cutoff per row from a sample. Above 524,288 keys a single 32-query panel also qualifies.
+  Each query scores every visible key and keeps a prefix of the score order, breaking ties by position.
   A short or overflowing list triggers full selection for that row. The chosen positions stay in ascending order.
 - **Nucleus sampling** can sort up to 1,024 candidates for a single session with top-k disabled,
   `0 < top_p < 1` and `min_keep=1`. The cutoff uses the full vocabulary mass before min-p and temperature.
