@@ -1,9 +1,9 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
 // table preamble 3557 sha256 ae4442590b8ed6369c176ddb799da725c1dfa5fc0ecec55536da84e8ec6db305
 //
-// table engine 74054 sha256 f052671b63a56a41181611ea88d4529ad492846a58e6343c080f7d03a5ae1abf
+// table engine 74389 sha256 e83d5d76498db0442b27b4283400fa207f7dc3fcc217a72459432b275b7dd76c
 //
-// table server 33829 sha256 15a9218108794b653d53776d064dcba2d281b36e7f911c20d01e4b1454d76941
+// table server 34014 sha256 5f1ef1f14ef091a406cf79e91ed2d8974cd94646845de98856ae61e6e081d7b6
 //
 // table bench 12254 sha256 eb2341445906e4b0b83ae3e05553a0e977c67e42ec49c2c171036c78382c55bc
 //

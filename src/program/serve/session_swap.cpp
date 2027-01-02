@@ -47,6 +47,8 @@ bool SessionRuntime::swap_out(int b) {
         sl.swap_state.clear();
         return false;
     }
+    if (conversations) conversations->limit_reuse(0, &s);
+    limit_disk_prefix(b, 0);
     s.kv_trim(0);
     sl.swapped = true;
     if ((size_t) b < pool_ready_.size()) pool_ready_[(size_t) b] = 0;
@@ -318,6 +320,11 @@ SessionRuntime::EncOutcome SessionRuntime::enc_run_job(
                 holds_now[0].positions = std::max<int64_t>(holds_now[0].positions, (int64_t) ids.size());
                 holds_now[0].active = holds_now[0].active || solo_busy;
             }
+            for (size_t b = 0; b < holds_now.size(); ++b)
+                if ((b >= bs.size() || !bs[b].swapped) && !holds_now[b].active) {
+                    if (conversations) conversations->limit_reuse(holds_now[b].positions, sessions_[b].get());
+                    limit_disk_prefix((int) b, holds_now[b].positions);
+                }
         }
         S.images_begin(holds_now);
     };
@@ -691,6 +698,11 @@ bool SessionRuntime::enc_command(const std::string& cmd) {
     // An offloaded encoder owns its card and buffers: while decode windows run, ENC goes to the encoder worker instead
     // of holding the serving thread. Video and retained rows (media_cache) stay synchronous.
     if (!video && !retain && o.batch > 0 && batch_on() && sessions_[0]->encode_on_worker()) {
+        for (size_t b = 0; b < holds.size(); ++b)
+            if ((b >= bs.size() || !bs[b].swapped) && !holds[b].active) {
+                if (conversations) conversations->limit_reuse(holds[b].positions, sessions_[b].get());
+                limit_disk_prefix((int) b, holds[b].positions);
+            }
         const size_t cap = std::max<size_t>(4, (size_t) o.batch * 2);
         size_t pending = 0;
         bool full = false;

@@ -3,7 +3,7 @@
 add_library(museglimmer_vision_prep STATIC src/models/museglimmer/vision/preprocess.cpp)
 target_include_directories(museglimmer_vision_prep PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(museglimmer_vision_prep PUBLIC core vision_core warnings)
-add_library(museglimmer_vision STATIC src/models/museglimmer/vision/encoder.cpp src/models/museglimmer/vision/weights_alloc.cpp
+add_library(museglimmer_vision STATIC src/models/museglimmer/vision/encoder.cpp
   src/models/museglimmer/vision/kernels.cu)
 target_include_directories(museglimmer_vision PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
 target_link_libraries(museglimmer_vision PUBLIC museglimmer_vision_prep vision_core prefill_mxfp8 cublas_library platform
@@ -28,3 +28,4 @@ if(BUILD_TESTING)
   add_executable(museglimmer_vision_parity src/models/museglimmer/vision/vision_parity.cpp)
   target_link_libraries(museglimmer_vision_parity PRIVATE model_museglimmer museglimmer_vision)
 endif()
+

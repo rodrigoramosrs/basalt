@@ -1,9 +1,11 @@
-// src/models/museglimmer/memory_plan.cpp - the dry run of a Muse Glimmer start.
+// src/models/museglimmer/plan.cpp - dry-run memory planning for Muse Glimmer.
 #include "models/museglimmer/model.hpp"
 
+#include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/places.hpp"
 
 #include "basalt/adapter/adapter.hpp"
+#include "basalt/core/alloc_granule.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/context_room.hpp"
@@ -11,6 +13,40 @@
 #include "basalt/program/flag_rules.hpp"
 
 namespace basalt::models::museglimmer {
+
+uint64_t drafter_main_card_bytes(const Pack& pack) {
+    uint64_t n = 0;
+    for (const auto& [name, t] : pack.tensors)
+        if (name.starts_with("dflash.fc.") || name.starts_with("dflash.selector.") || name.starts_with("dflash.hidden_norm."))
+            n += core::cuda_malloc_bytes(t.type == kTypeBF16 && t.shape.size() != 2 ? t.bytes * 2 : t.bytes);
+    return n;
+}
+
+uint64_t drafter_offload_device_bytes(const Pack& pack, int sessions, int rows) {
+    const Geometry& g = pack.geo;
+    if (g.draft.layers < 1) return 0;
+    const uint64_t total = drafter_card_bytes(pack), main = drafter_main_card_bytes(pack);
+    uint64_t n = total > main ? total - main : 0;
+    auto count = [&](size_t bytes) -> void* {
+        n += std::max<size_t>(bytes, 256);
+        return nullptr;
+    };
+    DraftScratch s;
+    lay_draft(s, g, rows, rows, count);
+    size_t partial = 0, tickets = 0;
+    window_workspace(g, partial, tickets, pack.mx8);
+    const int64_t groups = (rows + basalt::kernels::wgemm::kRows - 1) / basalt::kernels::wgemm::kRows;
+    n += (uint64_t) partial * (uint64_t) groups * 4 + (uint64_t) tickets * (uint64_t) groups * 4;
+    // the prompt path's commit workspace is one group; its rows and staging are counted below
+    const uint64_t C = (uint64_t) kChunk, E = (uint64_t) g.n_embd;
+    const uint64_t kd = (uint64_t) g.draft.n_kv * (uint64_t) g.draft.hd;
+    n += C * E * 4 + C * E * 2 + 2 * (uint64_t) basalt::kernels::wgemm::kRows * kd * 4 + C * 3 * 4 +
+         (uint64_t) partial * 4 + (uint64_t) tickets * 4;
+    // Each session's rings live on the drafter card; its small DraftState buffers stay on the main card with lay_own.
+    const uint64_t ring = std::max<uint64_t>(draft_ring_bytes(g.draft), 256);
+    n += (uint64_t) std::max(sessions, 1) * ring;
+    return n;
+}
 
 void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const model::LoadRequest& req = ask.req;
@@ -116,7 +152,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.reserve = pl.reserve;
     c.kv_full = pl.conv;
     c.runtime = runtime_b;
-    p.host.pinned = pl.host_embedding;
+    p.host.pinned = pl.host_embedding + pl.host_draft_selectors;
     // Size the verdict against the post-placement free the load refuses against (see kRuntimeBytes).
     const uint64_t free_b = place_free > c.weights ? place_free - c.weights : 0;
     if (kv_auto) {   // plan()'s choice: every cell in VRAM, else the mixed layout
@@ -182,3 +218,4 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
 }
 
 }  // namespace basalt::models::museglimmer
+
